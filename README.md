@@ -1,234 +1,169 @@
 # 🖼️ AWS CloudFormation – Lambda Image Resize (v2)
 
-Este projeto cria uma automação completa para **redimensionamento de imagens** utilizando **AWS Lambda e S3**.  
-Quando um arquivo é enviado para o bucket de origem, uma função Lambda é acionada automaticamente, redimensiona a imagem (gerando uma miniatura) e grava o resultado em outro bucket S3 de destino.
+**PT-BR** · [ENGLISH BELOW](#english)
+
+Este repositório contém:
+- `CloudFormation-Resize.yaml`: Template AWS CloudFormation para criar uma **função Lambda** que redimensiona imagens enviadas a um **bucket S3 de origem**, salvando miniaturas em um **bucket S3 de destino**.
+- Instruções completas em **Português** e **Inglês** para preparar os **pré-requisitos**, implantar o stack e testar.
 
 ---
 
-## 📌 Funcionalidade
-
-- Criação automática de:
-  - Função **AWS Lambda** (Node.js 22.x)
-  - **Role IAM** com permissões S3 e CloudWatch Logs
-  - **Permissão S3 → Lambda** para evento `ObjectCreated`
-- Redimensiona imagens automaticamente no upload
-- Armazena as miniaturas em um bucket separado
-- Gera logs no **CloudWatch Logs**
-
----
-
-## 🧩 Arquitetura
-
-```mermaid
-graph TD
-    A[Usuário faz upload de imagem] --> B[S3 Bucket Original]
-    B -->|Evento ObjectCreated| C[Lambda Resize]
-    C -->|Cria versão reduzida| D[S3 Bucket Thumbnail]
-    C --> E[Logs no CloudWatch]
-```
+## 📌 Funcionalidade (Resumo)
+- Cria:
+  - **AWS Lambda** (Node.js 20.x, handler `index.handler`), com envs `DEST_BUCKET` e `THUMBNAIL_WIDTH`.
+  - **IAM Role** com `AWSLambdaBasicExecutionRole` + policy customizada informada por parâmetro.
+  - **Permissão** para o **S3 invocar** a Lambda.
+- **Importante:** O template **não configura a notificação do S3** (o bucket é passado por parâmetro). Você precisa **habilitar a notificação** no bucket de origem para acionar a Lambda em eventos `ObjectCreated` (passos abaixo).
 
 ---
 
 ## ⚙️ Parâmetros do Template
-
 | Parâmetro | Descrição | Exemplo |
-|------------|------------|---------|
-| `NameLambdaFunction` | Nome da função Lambda criada | `resize-images-func` |
-| `BucketNameOriginal` | Nome do bucket de origem (upload das imagens) | `meu-bucket-original` |
-| `BucketNameThumbnail` | Nome do bucket de destino (miniaturas) | `meu-bucket-thumbnail` |
-| `IAMLambdaPolicy` | ARN da política IAM que permite acesso ao S3 | `arn:aws:iam::123456789012:policy/lambda-genesis-storage` |
-| `LambdaZipsBucket` | Bucket S3 contendo o ZIP do código da Lambda | `meu-bucket-lambda-zips` |
+|---|---|---|
+| `NameLambdaFunction` | Nome da função Lambda | `resize-images-func` |
+| `BucketNameOriginal` | Bucket de origem (uploads) | `meu-bucket-original` |
+| `BucketNameThumbnail` | Bucket de destino (thumbnails) | `meu-bucket-thumbnail` |
+| `IAMLambdaPolicy` | **ARN** de uma policy IAM existente para a Lambda | `arn:aws:iam::123456789012:policy/lambda-resize-storage` |
+| `LambdaZipsBucket` | Bucket S3 contendo o ZIP do código | `meu-bucket-lambda-zips` |
+| `LambdaZipKey` | Chave do ZIP no bucket | `resize-storage-...zip` |
 
 ---
 
-## 🧱 Pré-requisitos e Como Criar
+## 🧱 Pré-requisitos e Como Criar (PT-BR)
 
-Antes de rodar o CloudFormation, é necessário preparar alguns recursos e permissões na AWS.
+### 1) Permissões
+O usuário/role que fará o deploy deve poder criar **CloudFormation**, **Lambda**, **IAM Role** e **Lambda Permission**. Recomenda-se `AdministratorAccess` durante o deploy.
 
-### 1️⃣ Conta e Permissões AWS
+### 2) Buckets S3
+Crie **3 buckets** (podem ser reaproveitados se já existirem):
+- **Origem**: recebe uploads das imagens.
+- **Destino**: recebe as miniaturas.
+- **Deploy**: armazena o **ZIP do código** da Lambda.
 
-O usuário ou role que criará o stack precisa ter:
-
-- Permissão para criar recursos via **CloudFormation**.
-- Permissão para criar **Funções Lambda**, **IAM Roles** e **S3 buckets**.
-- Permissões recomendadas:
-  - `cloudformation:*`
-  - `iam:*`
-  - `lambda:*`
-  - `s3:*`
-  - `logs:*`
-
-**Como garantir isso:**
-- Se você for administrador da conta, já possui essas permissões.
-- Caso contrário, solicite a um administrador que associe a política **AdministratorAccess** temporariamente ao seu usuário.
-
----
-
-### 2️⃣ Criar os Buckets S3
-
-Você precisará de **três buckets**:
-
-| Bucket | Função | Deve conter |
-|---------|--------|-------------|
-| Bucket Original | Recebe as imagens originais enviadas | Upload manual ou via app |
-| Bucket Thumbnail | Recebe as miniaturas geradas pela Lambda | Automático |
-| Bucket Lambda ZIP | Contém o arquivo `.zip` com o código da função | Upload do código Lambda |
-
-#### Como criar via Console:
-1. Acesse o **AWS S3 Console**.
-2. Clique em **Create bucket**.
-3. Dê um nome (ex: `meu-bucket-original`).
-4. Mantenha as opções padrão e finalize.
-5. Repita o processo para os outros dois buckets.
-
-#### Como criar via CLI:
+**CLI:**
 ```bash
 aws s3 mb s3://meu-bucket-original
 aws s3 mb s3://meu-bucket-thumbnail
 aws s3 mb s3://meu-bucket-lambda-zips
 ```
 
----
-
-### 3️⃣ Código da Função Lambda
-
-O CloudFormation espera que o arquivo ZIP com o código da função esteja em um bucket S3.
-
-#### Estrutura esperada do código:
-O código deve conter:
-- `index.js` com lógica de redimensionamento (usando `sharp` ou `jimp`).
-- `package.json` com as dependências.
-
-#### Exemplo básico de `index.js`:
-```javascript
-const AWS = require('aws-sdk');
-const S3 = new AWS.S3();
-const Sharp = require('sharp');
-
-exports.handler = async (event) => {
-  const srcBucket = event.Records[0].s3.bucket.name;
-  const srcKey = event.Records[0].s3.object.key;
-  const dstBucket = process.env.DEST_BUCKET;
-  const dstKey = `thumb-${srcKey}`;
-  const width = parseInt(process.env.THUMBNAIL_WIDTH);
-
-  const image = await S3.getObject({ Bucket: srcBucket, Key: srcKey }).promise();
-  const resized = await Sharp(image.Body).resize(width).toBuffer();
-  await S3.putObject({ Bucket: dstBucket, Key: dstKey, Body: resized }).promise();
-
-  return `Imagem redimensionada salva como ${dstKey}`;
-};
-```
-
-#### Como empacotar:
-```bash
-zip -r resize-lambda.zip index.js node_modules/
-```
-
-#### Como enviar para o bucket:
+### 3) Código da Lambda
+Seu pacote `.zip` deve conter o handler (ex.: `index.mjs` com `export const handler = ...`) e dependências (ex.: `sharp`). Envie-o ao bucket de deploy:
 ```bash
 aws s3 cp resize-lambda.zip s3://meu-bucket-lambda-zips/
 ```
+Ajuste `LambdaZipKey` no template caso o nome seja diferente.
 
-> ⚠️ O nome do arquivo no bucket deve corresponder ao indicado no YAML (`genesis-storage-951dbf5c-9db9-4e1f-a474-1486c144bd25.zip`), ou você pode ajustar o nome no template antes do deploy.
-
----
-
-### 4️⃣ Criar a Política IAM da Lambda
-
-A Lambda precisa de uma política que permita ler e gravar em buckets S3 e gerar logs no CloudWatch.
-
-#### Criação via Console:
-1. Vá em **IAM → Policies → Create policy**.
-2. Escolha **JSON** e cole o conteúdo abaixo:
+### 4) Policy IAM (exemplo)
+Crie uma policy que permita **S3 (get/put/list)** e **CloudWatch Logs**. Exemplo JSON:
 ```json
 {
   "Version": "2012-10-17",
   "Statement": [
     {
       "Effect": "Allow",
-      "Action": [
-        "logs:CreateLogGroup",
-        "logs:CreateLogStream",
-        "logs:PutLogEvents"
-      ],
+      "Action": ["logs:CreateLogGroup","logs:CreateLogStream","logs:PutLogEvents"],
       "Resource": "arn:aws:logs:*:*:*"
     },
     {
       "Effect": "Allow",
-      "Action": [
-        "s3:GetObject",
-        "s3:PutObject",
-        "s3:ListBucket"
-      ],
+      "Action": ["s3:GetObject","s3:PutObject","s3:ListBucket"],
       "Resource": "*"
     }
   ]
 }
 ```
-3. Clique em **Next** → **Next** → **Create policy**.
-4. Copie o **ARN** da política criada (ex: `arn:aws:iam::123456789012:policy/lambda-genesis-storage`).
-
-#### Criação via CLI:
-```bash
-aws iam create-policy   --policy-name lambda-genesis-storage   --policy-document file://lambda-policy.json
-```
+Crie no IAM e informe o **ARN** em `IAMLambdaPolicy`.
 
 ---
 
-## 🚀 Como Implantar o Template
+## 🚀 Deploy
 
 ### Via Console
-1. Vá em **AWS CloudFormation → Create stack → With new resources (standard)**.
-2. Faça upload do arquivo `CloudFormation-Resize-v2.yaml`.
-3. Preencha os parâmetros:
-   - `NameLambdaFunction`: Nome da Lambda.
-   - `BucketNameOriginal`: Nome do bucket original.
-   - `BucketNameThumbnail`: Nome do bucket thumbnail.
-   - `IAMLambdaPolicy`: ARN da política criada.
-   - `LambdaZipsBucket`: Nome do bucket com o arquivo ZIP.
-4. Clique em **Next** → **Next** → **Create Stack**.
+1. CloudFormation → **Create stack** → *With new resources*.
+2. Envie `CloudFormation-Resize.yaml`.
+3. Informe os parâmetros e **Create stack**.
+
+### Via CLI
+```bash
+aws cloudformation deploy   --template-file CloudFormation-Resize.yaml   --stack-name lambda-resize-stack   --parameter-overrides     NameLambdaFunction=resize-images-func     BucketNameOriginal=meu-bucket-original     BucketNameThumbnail=meu-bucket-thumbnail     IAMLambdaPolicy=arn:aws:iam::123456789012:policy/lambda-resize-storage     LambdaZipsBucket=meu-bucket-lambda-zips     LambdaZipKey=resize-lambda.zip   --capabilities CAPABILITY_NAMED_IAM
+```
+
+> **Dica:** você pode usar `aws cloudformation package` / `deploy` para publicar o zip automaticamente.
 
 ---
 
-### Via AWS CLI
+## 🔔 Habilitar o gatilho S3 → Lambda (necessário)
+Com o stack criado, habilite a **notificação** no bucket de origem.
+
+**Console:** S3 → *bucket de origem* → **Properties** → **Event notifications** → **Create** → evento `All object create events` → destino **Lambda** (sua função).
+
+**CLI:**
 ```bash
-aws cloudformation deploy   --template-file CloudFormation-Resize-v2.yaml   --stack-name lambda-resize-stack   --parameter-overrides       NameLambdaFunction=resize-images-func       BucketNameOriginal=meu-bucket-original       BucketNameThumbnail=meu-bucket-thumbnail       IAMLambdaPolicy=arn:aws:iam::123456789012:policy/lambda-genesis-storage       LambdaZipsBucket=meu-bucket-lambda-zips   --capabilities CAPABILITY_NAMED_IAM
+aws s3api put-bucket-notification-configuration   --bucket MEU_BUCKET_ORIGINAL   --notification-configuration '{
+    "LambdaFunctionConfigurations": [{
+      "Id": "InvokeResizeLambdaOnCreate",
+      "LambdaFunctionArn": "arn:aws:lambda:REGIAO:ACCOUNT_ID:function:NOME_FUNCAO",
+      "Events": ["s3:ObjectCreated:*"]
+    }]
+  }'
 ```
 
 ---
 
-## 🧪 Testando o Ambiente
-
-1. Envie uma imagem (`foto.jpg`) para o bucket de origem.
-2. Aguarde alguns segundos.
-3. A versão reduzida (`thumb-foto.jpg`) aparecerá no bucket de destino.
-4. Confira os logs da execução em:
-   - **CloudWatch → Logs → Log groups → /aws/lambda/NOME_DA_FUNÇÃO**
+## 🧪 Teste
+1. Suba `foto.jpg` no bucket **Origem**.
+2. Verifique no bucket **Destino** o arquivo reduzido (ex.: `thumb-foto.jpg`).
+3. Logs: **CloudWatch → Log groups → /aws/lambda/NOME_DA_FUNÇÃO**.
 
 ---
 
-## 🧰 Limpeza do Ambiente
-
-Para remover todos os recursos criados:
-
+## 🧰 Limpeza
 ```bash
 aws cloudformation delete-stack --stack-name lambda-resize-stack
 ```
 
-Isso apagará automaticamente a função Lambda, roles, permissões e eventos S3.
+---
+
+## Licença
+MIT.
 
 ---
 
-## 📄 Licença
+# ENGLISH
 
-Distribuído sob licença **MIT**.  
-Você pode modificar, reutilizar e distribuir livremente.
+This repository contains:
+- `CloudFormation-Resize.yaml`: An AWS CloudFormation template to create a **Lambda function** that resizes images uploaded to a **source S3 bucket**, saving thumbnails to a **destination S3 bucket**.
+- Full **Portuguese** and **English** instructions to set up **prerequisites**, deploy the stack, and test it.
 
----
+## What it does
+- Creates:
+  - **AWS Lambda** (Node.js 20.x, handler `index.handler`) with envs `DEST_BUCKET`, `THUMBNAIL_WIDTH`.
+  - **IAM Role** with `AWSLambdaBasicExecutionRole` + custom policy passed as a parameter.
+  - **Permission** for **S3 to invoke** the Lambda.
+- **Note:** The template **does not configure S3 notifications** (bucket is parameterized). You must **enable the notification** on the source bucket to trigger the Lambda on `ObjectCreated` events (see below).
 
-## ✍️ Autor
+## Template Parameters
+See the table above (same names) — provide your bucket names, the policy ARN, and the code ZIP location (bucket/key).
 
-**Arthur Gomes**  
-Infraestrutura Cloud & FinOps  
-[LinkedIn](https://www.linkedin.com/in/arthur-augusto-andrade-gomes)
+## Prerequisites (EN)
+1) **Permissions**: Ability to create CloudFormation, Lambda, IAM Role and Lambda Permission (AdministratorAccess recommended during deployment).  
+2) **S3 Buckets**: create three buckets (Source, Destination, Deploy).  
+3) **Lambda Code**: upload your zipped handler+deps (e.g., `sharp`) to the Deploy bucket; set `LambdaZipKey`.  
+4) **IAM Policy**: allow S3 (get/put/list) and CloudWatch Logs; pass its **ARN** in `IAMLambdaPolicy`.
+
+## Deploy
+- **Console**: Create stack with `CloudFormation-Resize.yaml`, fill parameters, create.
+- **CLI**: see the PT-BR `aws cloudformation deploy` example above.
+
+## Enable S3 → Lambda trigger
+After the stack is created, configure a **bucket notification** on the **source bucket** for `s3:ObjectCreated:*`, targeting your Lambda (Console or CLI shown above).
+
+## Test
+Upload an image to the **Source** bucket, confirm the resized image in the **Destination** bucket, and check **CloudWatch Logs**.
+
+## Cleanup
+Delete the CloudFormation stack to remove created resources.
+
+## License
+MIT.

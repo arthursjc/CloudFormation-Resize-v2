@@ -1,0 +1,83 @@
+Description: CloudFormation - Lambda resize de imagens acionada por S3 (genérico)
+
+Parameters:
+  NameLambdaFunction:
+    Description: Nome da função Lambda
+    Type: String
+    Default: resize-Bucket-Name-Original
+  BucketNameOriginal:
+    Description: Nome do bucket S3 de origem (uploads)
+    Type: String
+    Default: Bucket-Name-Original
+  BucketNameThumbnail:
+    Description: Nome do bucket S3 de destino (thumbnails)
+    Type: String
+    Default: Bucket-Name-thumbnail
+  IAMLambdaPolicy:
+    Description: ARN da policy IAM anexada à role da Lambda
+    Type: String
+    Default: arn:aws:iam::111111111111:policy/lambda-resize-storage
+  LambdaZipsBucket:
+    Description: Bucket S3 onde está o ZIP do código da Lambda
+    Type: String
+    Default: Bucket-Name-ZipCode
+  LambdaZipKey:
+    Description: Chave (S3Key) do arquivo ZIP da Lambda
+    Type: String
+    Default: resize-storage-951dbf5c-9db9-4e1f-a474-1486c144bd25.zip
+
+Resources:
+  IAMLambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: Role para a função de resize
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - lambda.amazonaws.com
+            Action:
+              - "sts:AssumeRole"
+      ManagedPolicyArns:
+        - "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+        - !Ref IAMLambdaPolicy
+
+  ResizeLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Ref NameLambdaFunction
+      Description: "Lambda que redimensiona imagens do bucket de origem"
+      MemorySize: 1024
+      Timeout: 30
+      Handler: index.handler  # seu arquivo pode ser index.mjs (ESM) exportando 'handler'
+      Runtime: nodejs20.x     # recomendado p/ compatibilidade do sharp
+      Role: !GetAtt IAMLambdaRole.Arn
+      PackageType: Zip
+      Code:
+        S3Bucket: !Ref LambdaZipsBucket
+        S3Key: !Ref LambdaZipKey
+      Architectures:
+        - x86_64
+      EphemeralStorage:
+        Size: 512
+      Environment:
+        Variables:
+          DEST_BUCKET: !Ref BucketNameThumbnail
+          THUMBNAIL_WIDTH: 300
+      SnapStart:
+        ApplyOn: None
+
+  S3InvokeLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref ResizeLambda
+      Principal: s3.amazonaws.com
+      SourceArn: !Sub arn:aws:s3:::${BucketNameOriginal}
+
+Outputs:
+  LambdaName:
+    Value: !Ref ResizeLambda
+    Description: Nome da função Lambda
